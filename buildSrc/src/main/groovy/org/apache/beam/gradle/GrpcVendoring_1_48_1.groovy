@@ -44,8 +44,10 @@ class GrpcVendoring_1_48_1 {
   static def opencensus_version = "0.31.0"
   static def conscrypt_version = "2.5.2"
   static def proto_google_common_protos_version = "2.9.0"
-  static def netty_version = "4.1.77.Final"
-  static def netty_tcnative_version = "2.0.53.Final"
+  // 4.1.140+ validates inbound pseudo-headers through Http2Headers.iterator(),
+  // which grpc-netty 1.48.1 does not implement, so every stream is rejected
+  static def netty_version = "4.1.139.Final"
+  static def netty_tcnative_version = "2.0.84.Final"
 
   /** Returns the list of implementation time dependencies. */
   static List<String> dependencies() {
@@ -64,6 +66,19 @@ class GrpcVendoring_1_48_1 {
       // Use a classifier to ensure we get the jar containing native libraries. In the future
       // hopefully netty releases a single jar containing native libraries for all architectures.
       "io.netty:netty-transport-native-epoll:$netty_version:linux-x86_64",
+      // grpc-netty 1.48.1 asks for netty 4.1.77; pin every module so none stays behind
+      "io.netty:netty-buffer:$netty_version",
+      "io.netty:netty-codec:$netty_version",
+      "io.netty:netty-codec-http:$netty_version",
+      "io.netty:netty-codec-http2:$netty_version",
+      "io.netty:netty-codec-socks:$netty_version",
+      "io.netty:netty-common:$netty_version",
+      "io.netty:netty-handler:$netty_version",
+      "io.netty:netty-handler-proxy:$netty_version",
+      "io.netty:netty-resolver:$netty_version",
+      "io.netty:netty-transport:$netty_version",
+      "io.netty:netty-transport-classes-epoll:$netty_version",
+      "io.netty:netty-transport-native-unix-common:$netty_version",
       "io.netty:netty-tcnative-boringssl-static:$netty_tcnative_version",
       "com.google.auth:google-auth-library-credentials:$google_auth_version",
       "com.google.api.grpc:proto-google-common-protos:$proto_google_common_protos_version",

@@ -1,0 +1,143 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+name: Release Workflow - Publish vendored gRPC to Maven Repo
+
+on:
+  workflow_dispatch:
+
+env:
+  # the only jdk this gradle 7.4 build has been verified on; later jdks are untested
+  JDK_VERSION: 8
+  ARTIFACT_REPO: deep-bi/maven-repo
+  VENDOR_PROJECT: vendor/grpc-1_48_1
+  ARTIFACT_ID: beam-vendor-grpc-1_48_1
+  VENDORING_CONFIG: buildSrc/src/main/groovy/org/apache/beam/gradle/GrpcVendoring_1_48_1.groovy
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'deep-bi/beam'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK ${{ env.JDK_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: ${{ env.JDK_VERSION }}
+          cache: 'gradle'
+
+      # setup-java always writes a settings.xml with ${env.GITHUB_TOKEN} as the
+      # password; beam's maven-settings gradle plugin reads the braces as an
+      # encrypted password and fails, and this build needs no maven credentials
+      - name: Remove generated Maven settings
+        run: rm -f ~/.m2/settings.xml
+
+      - name: Extract versions
+        run: |
+          VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$VENDOR_PROJECT/build.gradle")
+          if [[ -z "$VERSION" || "$VERSION" == *-SNAPSHOT ]]; then
+            echo "Refusing to release version '$VERSION'"
+            exit 1
+          fi
+          NETTY_VERSION=$(sed -n 's/.*static def netty_version = "\(.*\)"$/\1/p' "$VENDORING_CONFIG")
+          TCNATIVE_VERSION=$(sed -n 's/.*static def netty_tcnative_version = "\(.*\)"$/\1/p' "$VENDORING_CONFIG")
+          if [[ -z "$NETTY_VERSION" || -z "$TCNATIVE_VERSION" ]]; then
+            echo "Could not read netty versions from $VENDORING_CONFIG"
+            exit 1
+          fi
+          echo "VERSION=$VERSION" >> $GITHUB_ENV
+          echo "NETTY_VERSION=$NETTY_VERSION" >> $GITHUB_ENV
+          echo "TCNATIVE_VERSION=$TCNATIVE_VERSION" >> $GITHUB_ENV
+
+      - name: Checkout artifact repo
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.ARTIFACT_REPO }}
+          token: ${{ secrets.MAVEN_PAT }}
+          path: maven-repo
+
+      - name: Check version is not already published
+        run: |
+          if [[ -d "maven-repo/org/apache/beam/$ARTIFACT_ID/$VERSION" ]]; then
+            echo "$ARTIFACT_ID $VERSION already exists in $ARTIFACT_REPO"
+            exit 1
+          fi
+
+      # isRelease drops the -SNAPSHOT suffix; the dist mgmt properties point
+      # the publication at the checkout so gradle merges maven-metadata.xml
+      # with the versions already published, instead of overwriting it
+      - name: Build and deploy ${{ env.ARTIFACT_ID }} ${{ env.VERSION }}
+        run: |
+          ./gradlew -p "$VENDOR_PROJECT" --no-daemon --console=plain \
+            check publishMavenJavaPublicationToDeepbiRepository \
+            -PisRelease -PnoSigning -PvendoredDependenciesOnly \
+            -PdistMgmtServerId=deepbi \
+            -PdistMgmtSnapshotsUrl=file://${GITHUB_WORKSPACE}/maven-repo
+
+      # grpc-netty asks for an older netty; fail if any module escaped the pin
+      - name: Check bundled netty versions
+        run: |
+          JAR="maven-repo/org/apache/beam/$ARTIFACT_ID/$VERSION/$ARTIFACT_ID-$VERSION.jar"
+          STALE=0
+          CHECKED=0
+          for f in $(unzip -Z1 "$JAR" | grep '^META-INF/maven/io.netty/netty-[^/]*/pom.properties$'); do
+            V=$(unzip -p "$JAR" "$f" | sed -n 's/^version=//p')
+            # tcnative has its own release line
+            if [[ "$f" == *tcnative* ]]; then EXPECTED=$TCNATIVE_VERSION; else EXPECTED=$NETTY_VERSION; fi
+            echo "$f $V"
+            CHECKED=$((CHECKED + 1))
+            if [[ "$V" != "$EXPECTED" ]]; then
+              STALE=1
+            fi
+          done
+          if [[ "$CHECKED" == 0 ]]; then
+            echo "No bundled netty modules found in $JAR"
+            exit 1
+          fi
+          if [[ "$STALE" != 0 ]]; then
+            echo "Bundled netty modules do not all match $NETTY_VERSION / tcnative $TCNATIVE_VERSION"
+            exit 1
+          fi
+
+      # github rejects pushes containing files over 100MB
+      - name: Check artifact sizes
+        run: |
+          OVERSIZED=$(find "maven-repo/org/apache/beam/$ARTIFACT_ID/$VERSION" -type f -size +95M)
+          if [[ -n "$OVERSIZED" ]]; then
+            echo "Artifacts too large for GitHub:"
+            ls -lh $OVERSIZED
+            exit 1
+          fi
+
+      - name: Publish ${{ env.ARTIFACT_ID }} ${{ env.VERSION }}
+        working-directory: maven-repo
+        run: |
+          git config user.name "${{ github.actor }}"
+          git config user.email "${{ github.actor_id }}+${{ github.actor }}@users.noreply.github.com"
+          git add "org/apache/beam/$ARTIFACT_ID"
+          git commit -m "Added artifacts for $ARTIFACT_ID version $VERSION"
+          git pull --rebase
+          git push

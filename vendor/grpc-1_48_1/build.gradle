@@ -23,7 +23,7 @@ plugins { id 'org.apache.beam.vendor-java' }
 description = "Apache Beam :: Vendored Dependencies :: gRPC :: 1.48.1"
 
 group = "org.apache.beam"
-version = "0.1"
+version = "0.1-deepbi1"
 
 vendorJava(
   dependencies: GrpcVendoring_1_48_1.dependencies(),
